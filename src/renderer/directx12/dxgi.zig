@@ -657,6 +657,50 @@ pub const IDXGIFactory2 = extern struct {
     }
 };
 
+// IDXGIFactory4
+// QI'd from IDXGIFactory2 to acquire the WARP software adapter via
+// EnumWarpAdapter (slot 27) in remote (RDP) sessions or when no hardware
+// DX12 feature-level-12.0 adapter is available.
+pub const IDXGIFactory4 = extern struct {
+    vtable: *const VTable,
+
+    pub const IID = GUID{
+        .data1 = 0x1bc6ea02,
+        .data2 = 0xef36,
+        .data3 = 0x464f,
+        .data4 = .{ 0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a },
+    };
+
+    pub const VTable = extern struct {
+        // IUnknown (slots 0..2)
+        QueryInterface: *const fn (*IDXGIFactory4, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
+        AddRef: *const fn (*IDXGIFactory4) callconv(.winapi) u32,
+        Release: *const fn (*IDXGIFactory4) callconv(.winapi) u32,
+        // IDXGIObject (3..6), IDXGIFactory (7..11), IDXGIFactory1 (12..13),
+        // IDXGIFactory2 (14..24), IDXGIFactory3 (25)
+        pad: [23]Reserved,
+        // IDXGIFactory4 (26..27)
+        EnumAdapterByLuid: Reserved,
+        EnumWarpAdapter: *const fn (*IDXGIFactory4, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
+    };
+
+    comptime {
+        std.debug.assert(@offsetOf(VTable, "EnumWarpAdapter") == 27 * @sizeOf(usize));
+    }
+
+    pub inline fn EnumWarpAdapter(
+        self: *IDXGIFactory4,
+        riid: *const GUID,
+        adapter: *?*anyopaque,
+    ) HRESULT {
+        return self.vtable.EnumWarpAdapter(self, riid, adapter);
+    }
+
+    pub inline fn Release(self: *IDXGIFactory4) u32 {
+        return self.vtable.Release(self);
+    }
+};
+
 // IDXGIFactoryMedia
 // QI'd from the IDXGIFactory2 we already create. Exposes the
 // composition-surface-handle swap chain entry point used by the

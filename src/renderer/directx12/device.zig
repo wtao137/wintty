@@ -88,20 +88,11 @@ pub fn warmup() void {
     };
     defer _ = factory.Release();
 
-    var device: ?*d3d12.ID3D12Device = null;
-    {
-        const hr = d3d12.D3D12CreateDevice(
-            null,
-            d3d12.D3D_FEATURE_LEVEL_12_0,
-            &d3d12.ID3D12Device.IID,
-            @ptrCast(&device),
-        );
-        if (FAILED(hr)) {
-            log.warn("warmup: D3D12CreateDevice failed: 0x{x}", .{@as(u32, @bitCast(hr))});
-            return;
-        }
-    }
-    const dev = device.?;
+    var device_hr: HRESULT = 0;
+    const dev = createD3D12Device(factory, "warmup", &device_hr) orelse {
+        log.warn("warmup: D3D12CreateDevice failed: 0x{x}", .{@as(u32, @bitCast(device_hr))});
+        return;
+    };
 
     // The first command queue created on a device pays extra one-time
     // driver setup cost; create and release one now so it's not paid
@@ -414,23 +405,14 @@ pub fn init(surface: @import("surface.zig").Surface, opts: InitOptions) !Device 
     defer _ = factory.Release();
 
     // -- Device --
-    // Pass null adapter to let DXGI pick the default GPU.
-    var device: ?*d3d12.ID3D12Device = null;
-    {
-        const hr = d3d12.D3D12CreateDevice(
-            null,
-            d3d12.D3D_FEATURE_LEVEL_12_0,
-            &d3d12.ID3D12Device.IID,
-            @ptrCast(&device),
-        );
-        if (FAILED(hr)) {
-            log.err("D3D12CreateDevice failed: 0x{x}", .{@as(u32, @bitCast(hr))});
-            return error.DeviceCreationFailed;
-        }
-    }
-    errdefer _ = device.?.Release();
-
-    const dev = device.?;
+    // Prefer WARP automatically in remote (RDP) sessions; otherwise try
+    // the default hardware adapter and fall back to WARP if unavailable.
+    var device_hr: HRESULT = 0;
+    const dev = createD3D12Device(factory, "init", &device_hr) orelse {
+        log.err("D3D12CreateDevice failed: 0x{x}", .{@as(u32, @bitCast(device_hr))});
+        return error.DeviceCreationFailed;
+    };
+    errdefer _ = dev.Release();
 
     // Handoff: `dev` above is either a fresh device or (if warmup() won
     // the race) the same singleton object warmup's D3D12CreateDevice
@@ -1184,6 +1166,127 @@ fn createFactory(hr_out: *HRESULT) error{DXGIFactoryCreationFailed}!*dxgi.IDXGIF
     hr_out.* = hr;
     if (FAILED(hr) or factory == null) return error.DXGIFactoryCreationFailed;
     return factory.?;
+}
+
+/// Win32 system metric index returning non-zero when running inside a
+/// Remote Desktop (RDP) / Terminal Services session.
+const SM_REMOTESESSION: i32 = 0x1000;
+
+fn isRemoteSession() bool {
+    if (comptime builtin.target.os.tag != .windows) return false;
+
+    const user32 = struct {
+        extern "user32" fn GetSystemMetrics(nIndex: i32) callconv(.winapi) i32;
+    };
+    return user32.GetSystemMetrics(SM_REMOTESESSION) != 0;
+}
+
+/// Acquire the D3D12 WARP software adapter via IDXGIFactory4::EnumWarpAdapter.
+/// Caller owns the returned IUnknown reference and must Release() it.
+fn acquireWarpAdapter(factory: *dxgi.IDXGIFactory2) ?*com.IUnknown {
+    var factory4: ?*dxgi.IDXGIFactory4 = null;
+    const qi_hr = factory.vtable.QueryInterface(
+        factory,
+        &dxgi.IDXGIFactory4.IID,
+        @ptrCast(&factory4),
+    );
+    if (FAILED(qi_hr) or factory4 == null) {
+        log.warn("QueryInterface for IDXGIFactory4 failed: 0x{x}; WARP unavailable", .{@as(u32, @bitCast(qi_hr))});
+        return null;
+    }
+    defer _ = factory4.?.Release();
+
+    const iid_iunknown = GUID{
+        .data1 = 0x00000000,
+        .data2 = 0x0000,
+        .data3 = 0x0000,
+        .data4 = .{ 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 },
+    };
+    var adapter: ?*anyopaque = null;
+    const hr = factory4.?.EnumWarpAdapter(&iid_iunknown, &adapter);
+    if (FAILED(hr) or adapter == null) {
+        log.warn("EnumWarpAdapter failed: 0x{x}; WARP unavailable", .{@as(u32, @bitCast(hr))});
+        return null;
+    }
+    return @ptrCast(@alignCast(adapter.?));
+}
+
+fn createD3D12DeviceWithWarp(
+    factory: *dxgi.IDXGIFactory2,
+    out_device: *?*d3d12.ID3D12Device,
+) HRESULT {
+    const warp_adapter = acquireWarpAdapter(factory) orelse return com.E_FAIL;
+    defer _ = warp_adapter.Release();
+
+    out_device.* = null;
+    return d3d12.D3D12CreateDevice(
+        warp_adapter,
+        d3d12.D3D_FEATURE_LEVEL_12_0,
+        &d3d12.ID3D12Device.IID,
+        @ptrCast(out_device),
+    );
+}
+
+/// Create a D3D12 feature-level-12.0 device shared by warmup() and
+/// Device.init() so both select the same process-wide adapter singleton:
+/// - In a remote (RDP) session (`SM_REMOTESESSION != 0`), select WARP first
+///   (falling back to the default adapter only if WARP fails).
+/// - Otherwise, try the default hardware adapter first and fall back to
+///   WARP when no hardware FL 12.0 GPU is available.
+fn createD3D12Device(
+    factory: *dxgi.IDXGIFactory2,
+    caller: []const u8,
+    out_hr: *HRESULT,
+) ?*d3d12.ID3D12Device {
+    const remote = isRemoteSession();
+    var device: ?*d3d12.ID3D12Device = null;
+
+    if (remote) {
+        log.info("{s}: remote session detected (SM_REMOTESESSION); selecting D3D12 WARP adapter", .{caller});
+        const warp_hr = createD3D12DeviceWithWarp(factory, &device);
+        if (SUCCEEDED(warp_hr) and device != null) {
+            out_hr.* = warp_hr;
+            return device.?;
+        }
+        log.warn(
+            "{s}: D3D12 WARP device creation failed: 0x{x}; falling back to default adapter",
+            .{ caller, @as(u32, @bitCast(warp_hr)) },
+        );
+    }
+
+    device = null;
+    const hr = d3d12.D3D12CreateDevice(
+        null,
+        d3d12.D3D_FEATURE_LEVEL_12_0,
+        &d3d12.ID3D12Device.IID,
+        @ptrCast(&device),
+    );
+    if (SUCCEEDED(hr) and device != null) {
+        out_hr.* = hr;
+        return device.?;
+    }
+
+    if (!remote) {
+        log.warn(
+            "{s}: hardware D3D12CreateDevice failed: 0x{x}; retrying with WARP software adapter",
+            .{ caller, @as(u32, @bitCast(hr)) },
+        );
+        const warp_hr = createD3D12DeviceWithWarp(factory, &device);
+        if (SUCCEEDED(warp_hr) and device != null) {
+            log.info("{s}: initialized D3D12 WARP software adapter", .{caller});
+            out_hr.* = warp_hr;
+            return device.?;
+        }
+        log.err(
+            "{s}: WARP D3D12CreateDevice fallback also failed: 0x{x}",
+            .{ caller, @as(u32, @bitCast(warp_hr)) },
+        );
+        out_hr.* = warp_hr;
+        return null;
+    }
+
+    out_hr.* = hr;
+    return null;
 }
 
 /// Build the swap-chain description shared by every composition path
