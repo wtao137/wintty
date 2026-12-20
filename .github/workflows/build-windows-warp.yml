@@ -11,6 +11,10 @@ on:
           - legacy
           - oss
           - none
+      ship_dxc:
+        description: "Include dxcompiler.dll (~17.5 MB, only needed for custom shaders)"
+        type: boolean
+        default: true
   push:
     tags:
       - "v*"
@@ -65,15 +69,18 @@ jobs:
         shell: pwsh
         env:
           ICON_EDITION: ${{ inputs.icon_edition || 'legacy' }}
+          SHIP_DXC: ${{ inputs.ship_dxc != false && 'true' || 'false' }}
         run: |
           dotnet publish windows/Ghostty/Ghostty.csproj `
             -c Release -r win-x64 /p:Platform=x64 `
             /p:IconEdition=$env:ICON_EDITION `
+            /p:WinttyShipDxc=$env:SHIP_DXC `
             --no-restore
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Verify required files exist and stage a clean publish folder without
-      # PDBs (keeping PDBs out of the app download, matching release packaging).
+      # PDBs, leaked Ghostty.IconGen build-tool outputs, or non-en-US locale
+      # satellite folders from the Windows App SDK runtime.
       - name: Verify and stage publish output
         shell: pwsh
         run: |
@@ -104,7 +111,17 @@ jobs:
           $stageDir = "artifacts/wintty-win-x64-warp"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item -Path "$publishDir/*" -Destination $stageDir -Recurse -Force
+
+          # Drop debug symbols and leaked build-time IconGen files.
           Get-ChildItem -Path $stageDir -Recurse -Filter "*.pdb" | Remove-Item -Force
+          Get-ChildItem -Path $stageDir -Filter "Ghostty.IconGen.*" | Remove-Item -Force
+
+          # Drop extra Windows App SDK locale folders (keep en-US only).
+          # Every locale folder contains a hyphen (e.g. zh-CN, uz-Latn-UZ),
+          # so Assets, bin, licenses, native, and share are untouched.
+          Get-ChildItem -Path $stageDir -Directory |
+            Where-Object { $_.Name -match '^[a-z]{2,3}-[A-Za-z0-9-]+$' -and $_.Name -ine 'en-US' } |
+            Remove-Item -Recurse -Force
 
           Write-Host "Staged clean publish output in $stageDir"
           Get-ChildItem -Path $stageDir | Select-Object Name, Length
