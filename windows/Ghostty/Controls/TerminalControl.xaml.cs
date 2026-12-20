@@ -3153,7 +3153,10 @@ public sealed partial class TerminalControl : UserControl, ISearchHost
         // the visual border and clearing the tab indicator (matches macOS).
         AcknowledgeBell();
 
-        if (HandleKeyDown(KeycodeFor(e), e.Key, CurrentMods())) e.Handled = true;
+        var keyMods = CurrentMods();
+        if (e.KeyStatus.IsMenuKeyDown && !keyMods.HasFlag(GhosttyMods.Alt))
+            keyMods |= GhosttyMods.Alt;
+        if (HandleKeyDown(KeycodeFor(e), e.Key, keyMods)) e.Handled = true;
     }
 
     private void OnKeyUp(object sender, KeyRoutedEventArgs e)
@@ -3985,6 +3988,12 @@ public sealed partial class TerminalControl : UserControl, ISearchHost
         var mods = CurrentChordModifiers();
         if (mods.HasFlag(Windows.System.VirtualKeyModifiers.Shift)
             && key == Windows.System.VirtualKey.Insert)
+            return true;
+        // Alt+Backspace is the platform TextBox's Undo command; refuse it in
+        // PreviewKeyDown so OnKeyDown forwards it to the terminal.
+        if (mods.HasFlag(Windows.System.VirtualKeyModifiers.Menu)
+            && !mods.HasFlag(Windows.System.VirtualKeyModifiers.Control)
+            && key == Windows.System.VirtualKey.Back)
             return true;
         if (!mods.HasFlag(Windows.System.VirtualKeyModifiers.Control)
             || mods.HasFlag(Windows.System.VirtualKeyModifiers.Menu))

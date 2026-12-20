@@ -33,6 +33,11 @@ internal sealed partial class ProfilesPage : Page
     private readonly Dictionary<string, SettingsCard> _cardsByProfileId =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ComboBox _defaultProfilePicker = new()
+    {
+        MinWidth = 220,
+    };
+
     // Set while Rebind is mutating ToggleSwitch state programmatically
     // so OnHiddenToggled doesn't see the synthetic Toggled event and
     // try to write back to config. Mirrors AppearancePage's _loading
@@ -52,6 +57,9 @@ internal sealed partial class ProfilesPage : Page
         _editor = editor;
         _writer = new SettingsConfigWriter(configService, StaticLoggers.SettingsConfigWriter);
         InitializeComponent();
+
+        _defaultProfilePicker.SelectionChanged += OnDefaultProfileChanged;
+        DefaultProfileCard.Control = _defaultProfilePicker;
 
         // Subscribe at Loaded / unsubscribe at Unloaded so a cached
         // Page that gets navigated away from doesn't keep holding the
@@ -99,6 +107,20 @@ internal sealed partial class ProfilesPage : Page
             DefaultProfileCard.Description = App.CommandInEffect is { } command
                 ? $"None: new panes run the configured command ({command}). Set a default profile to use it instead."
                 : _registry.DefaultProfileId ?? "(no default profile set)";
+
+            _defaultProfilePicker.Items.Clear();
+            ComboBoxItem? selectedDefault = null;
+            foreach (var p in _registry.Profiles)
+            {
+                var item = new ComboBoxItem { Content = p.Name, Tag = p.Id };
+                _defaultProfilePicker.Items.Add(item);
+                if (App.CommandInEffect is null
+                    && string.Equals(p.Id, _registry.DefaultProfileId, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedDefault = item;
+                }
+            }
+            _defaultProfilePicker.SelectedItem = selectedDefault;
 
             // Build the desired ordered list (visible first, then hidden)
             // and upsert into ProfilesGroup.Cards in place. Visible and
@@ -262,6 +284,17 @@ internal sealed partial class ProfilesPage : Page
             if (child is ProfileIconPickerControl p) return p;
         }
         return null;
+    }
+
+    private void OnDefaultProfileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        if (sender is not ComboBox combo) return;
+        if (combo.SelectedItem is not ComboBoxItem item) return;
+        if (item.Tag is not string id || string.IsNullOrWhiteSpace(id)) return;
+
+        const string key = "default-profile";
+        _writer.Write(() => _editor.SetValue(key, id), key);
     }
 
     private void OnHiddenToggled(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)

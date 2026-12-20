@@ -220,6 +220,7 @@ pub fn windowsKeyWithoutCharacter(event: key.KeyEvent) bool {
     if (event.composing) return false;
     return switch (event.key) {
         .escape => true,
+        .backspace => event.mods.alt,
         .bracket_left => event.mods.ctrl and
             !event.mods.alt and
             event.unshifted_codepoint == '[',
@@ -230,11 +231,13 @@ pub fn windowsKeyWithoutCharacter(event: key.KeyEvent) bool {
 /// Returns true when `text` is the character a Windows host may still
 /// deliver for a key that was dispatched without waiting for one. Escape
 /// and Ctrl+[ translate to U+001B; some hosts attach the printable '[' to
-/// Ctrl+[. Anything else belongs to a different event and must take the
-/// text path. `keycode` is the native scancode (BracketLeft is 0x1A).
+/// Ctrl+[; Alt+Backspace may carry BS (0x08) or DEL (0x7F). Anything else
+/// belongs to a different event and must take the text path. `keycode` is
+/// the native scancode (Backspace is 0x0E, BracketLeft is 0x1A).
 pub fn windowsKeyOwnText(keycode: u32, text: []const u8) bool {
     if (text.len != 1) return false;
     if (text[0] == 0x1B) return true;
+    if (keycode == 0x0E and (text[0] == 0x08 or text[0] == 0x7F)) return true;
     return text[0] == '[' and keycode == 0x1A;
 }
 
@@ -4096,11 +4099,16 @@ test "windows: keys with no character dispatch without text" {
         .mods = .{ .ctrl = true },
         .unshifted_codepoint = '[',
     }));
+    try testing.expect(windowsKeyWithoutCharacter(.{
+        .key = .backspace,
+        .mods = .{ .alt = true },
+    }));
 
     // Text keys still wait for their character: that is what carries the
     // shift a layout consumed, and Ctrl+C's C0 byte.
     try testing.expect(!windowsKeyWithoutCharacter(.{ .key = .key_a }));
     try testing.expect(!windowsKeyWithoutCharacter(.{ .key = .enter }));
+    try testing.expect(!windowsKeyWithoutCharacter(.{ .key = .backspace }));
     try testing.expect(!windowsKeyWithoutCharacter(.{ .key = .bracket_left }));
     // The key enum is the US position; the layout's character decides.
     try testing.expect(!windowsKeyWithoutCharacter(.{
@@ -4130,12 +4138,21 @@ test "windows: keys with no character dispatch without text" {
         .key = .escape,
         .composing = true,
     }));
+    try testing.expect(!windowsKeyWithoutCharacter(.{
+        .key = .backspace,
+        .mods = .{ .alt = true },
+        .composing = true,
+    }));
 }
 
 test "windows: a dispatched key drops only its own character" {
     try testing.expect(windowsKeyOwnText(0x01, "\x1b"));
     try testing.expect(windowsKeyOwnText(0x1A, "\x1b"));
     try testing.expect(windowsKeyOwnText(0x1A, "["));
+    try testing.expect(windowsKeyOwnText(0x0E, "\x08"));
+    try testing.expect(windowsKeyOwnText(0x0E, "\x7f"));
+    try testing.expect(!windowsKeyOwnText(0x0E, "a"));
+    try testing.expect(!windowsKeyOwnText(0x01, "\x08"));
     try testing.expect(!windowsKeyOwnText(0x1A, "a"));
     try testing.expect(!windowsKeyOwnText(0x1A, "[]"));
     try testing.expect(!windowsKeyOwnText(0x27, "["));
