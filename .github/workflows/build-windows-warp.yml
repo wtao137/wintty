@@ -47,15 +47,16 @@ jobs:
           zig build -Dapp-runtime=none -Doptimize=ReleaseFast -Dcpu=baseline
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Restore IconGen (no RID, matching Ghostty.csproj's
-      # GlobalPropertiesToRemove="RuntimeIdentifier") and Ghostty.csproj for
-      # win-x64 in locked mode so NuGet matches committed packages.lock.json.
+      # Restore without -r win-x64 so MSBuild doesn't push RuntimeIdentifier
+      # into Ghostty.Core and IconGen (whose packages.lock.json files have no
+      # win-x64 section, which triggers NU1004). Ghostty.csproj already includes
+      # net10.0-windows10.0.19041/win-x64 in its lock file via UseWinUI/Platform.
       - name: Restore NuGet packages (locked mode)
         shell: pwsh
         run: |
           dotnet restore dist/windows/IconGen/IconGen.csproj /p:RestoreLockedMode=true
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet restore windows/Ghostty/Ghostty.csproj -r win-x64 /p:Platform=x64 /p:RestoreLockedMode=true
+          dotnet restore windows/Ghostty/Ghostty.csproj /p:Platform=x64 /p:RestoreLockedMode=true
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Publish self-contained NativeAOT win-x64 app (bundles Windows App SDK
@@ -68,7 +69,6 @@ jobs:
           dotnet publish windows/Ghostty/Ghostty.csproj `
             -c Release -r win-x64 /p:Platform=x64 `
             /p:IconEdition=$env:ICON_EDITION `
-            /p:RestoreLockedMode=true `
             --no-restore
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
